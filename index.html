@@ -27,6 +27,8 @@ label{display:block;margin-top:12px;font-weight:bold;font-size:14px}
 .muted{color:#6b7280;font-size:13px}
 h2{margin:8px 0}
 #status{padding:6px 14px;font-size:13px;color:#6b7280;min-height:24px}
+.msg{white-space:pre-wrap;word-break:break-word;font-size:15px;line-height:1.4}
+.me{background:#eef2ff}
 </style>
 </head>
 <body>
@@ -40,9 +42,10 @@ var cur=null;
 var tab='passeport';
 var TYPES=['Développement d\'application','Site web','Entrepreneuriat','Commerce en ligne','Rédaction','Étude de marché','Formation','Autre'];
 var STATUS=['Restante','En cours','Terminée'];
-var IAS=['Claude','DeepSeek','ChatGPT','Mistral','Gemini','Grok','Perplexity','OpenCode (PC)','Autre'];
+var IAS=['Claude','DeepSeek','Grok','ChatGPT','Gemini','Perplexity','OpenCode (PC)','Autre'];
 var AUTH=['Moi'].concat(IAS);
 var openFileId=null,editBase=0,lastCtx='',trIa='DeepSeek',trSize='court';
+var chatBusy=false,chatDraft='',chatErr='';
 
 window.addEventListener('error',function(ev){setStatus('Erreur : '+ev.message+' (ligne '+ev.lineno+')',true);});
 
@@ -200,15 +203,15 @@ function createProject(){
   S.projects.unshift(p);
   if(save()){cloudPush(p);cur=p.id;tab='passeport';render();}
 }
-function openProject(id){cur=id;tab='passeport';openFileId=null;lastCtx='';render();window.scrollTo(0,0);}
+function openProject(id){cur=id;tab='passeport';openFileId=null;lastCtx='';chatDraft='';chatErr='';render();window.scrollTo(0,0);}
 function back(){cur=null;openFileId=null;lastCtx='';render();}
 function setTab(t){tab=t;render();}
 
 /* ---------- Vue projet ---------- */
 function viewProject(){
   var p=P();
-  var T=['passeport','decisions','taches','fichiers','transfert','historique','export'];
-  var N={passeport:'Passeport',decisions:'Décisions',taches:'Tâches',fichiers:'Fichiers',transfert:'Transfert',historique:'Historique',export:'Export'};
+  var T=['passeport','decisions','taches','fichiers','chat','transfert','historique','export'];
+  var N={passeport:'Passeport',decisions:'Décisions',taches:'Tâches',fichiers:'Fichiers',chat:'Discussion',transfert:'Transfert',historique:'Historique',export:'Export'};
   var h='<button class="sec" onclick="back()">← Mes projets</button><h2>'+esc(p.name)+'</h2>'+
   '<div class="tabs">'+T.map(function(t){
     return '<button class="'+(t===tab?'on':'')+'" onclick="setTab(\''+t+'\')">'+N[t]+'</button>';
@@ -217,6 +220,7 @@ function viewProject(){
   if(tab==='decisions')h+=tabDecisions(p);
   if(tab==='taches')h+=tabTasks(p);
   if(tab==='fichiers')h+=tabFiles(p);
+  if(tab==='chat')h+=tabChat(p);
   if(tab==='transfert')h+=tabTransfer(p);
   if(tab==='historique')h+=tabLog(p);
   if(tab==='export')h+=tabExport(p);
@@ -395,6 +399,110 @@ function restoreFile(id,n){
   render();
 }
 
+/* ---------- Onglet Discussion (Gemini) ---------- */
+function getKey(){try{return localStorage.getItem('nexamind_gemini_key')||'';}catch(e){return '';}}
+function getModel(){try{return localStorage.getItem('nexamind_gemini_model')||'gemini-2.5-flash';}catch(e){return 'gemini-2.5-flash';}}
+function getChat(id){try{return JSON.parse(localStorage.getItem('nexamind_chat_'+id))||[];}catch(e){return [];}}
+function setChat(id,arr){try{localStorage.setItem('nexamind_chat_'+id,JSON.stringify(arr.slice(-30)));}catch(e){}}
+function tabChat(p){
+  var key=getKey();
+  if(!key){
+    return '<div class="card"><b>Connexion à Gemini</b>'+
+    '<div class="muted">Colle ta clé Gemini (celle de Google AI Studio). Elle reste seulement sur ce téléphone.</div>'+
+    '<label>Clé Gemini</label><input id="g_key" type="password" autocomplete="off" placeholder="Colle la clé ici">'+
+    '<button onclick="saveKey()">Enregistrer la clé</button></div>';
+  }
+  var hist=getChat(p.id);
+  var h='<div class="card"><b>Discussion avec Gemini</b>'+
+  '<div class="muted">Gemini connaît le passeport de ce projet. Modèle : '+esc(getModel())+'</div></div>';
+  hist.forEach(function(m,i){
+    var isMe=m.r==='user';
+    h+='<div class="card msg'+(isMe?' me':'')+'"><div class="muted">'+(isMe?'Moi':'Gemini')+'</div>'+esc(m.t);
+    if(!isMe&&(m.t.indexOf('=== NEXAMIND ===')>=0||m.t.indexOf('=== FICHIER:')>=0)){
+      h+='<br><button class="small sec" onclick="importChat('+i+')">Importer dans le projet</button>';
+    }
+    h+='</div>';
+  });
+  if(!hist.length)h+='<p class="muted">Aucun message. Écris le premier ci-dessous.</p>';
+  if(chatBusy)h+='<p class="muted">Gemini réfléchit…</p>';
+  if(chatErr)h+='<div class="card" style="color:#dc2626">'+esc(chatErr)+'</div>';
+  h+='<div class="card"><label>Ton message</label><textarea id="c_in">'+esc(chatDraft)+'</textarea>'+
+  '<button onclick="sendChat()"'+(chatBusy?' disabled':'')+'>Envoyer</button>'+
+  '<button class="sec" onclick="clearChat()">Effacer la discussion</button>'+
+  '<button class="sec" onclick="changeKey()">Changer la clé</button></div>';
+  return h;
+}
+function saveKey(){
+  var k=$id('g_key').value.trim();
+  if(k.length<20){alert('Cette clé semble trop courte. Copie-la en entier.');return;}
+  try{localStorage.setItem('nexamind_gemini_key',k);}catch(e){alert('Impossible de garder la clé : '+e.message);return;}
+  render();
+}
+function changeKey(){
+  if(!confirm('Supprimer la clé de ce téléphone ? Tu pourras en coller une autre.'))return;
+  try{localStorage.removeItem('nexamind_gemini_key');}catch(e){}
+  render();
+}
+function clearChat(){
+  if(!confirm('Effacer toute la discussion de ce projet ?'))return;
+  setChat(P().id,[]);
+  chatErr='';
+  render();
+}
+function importChat(i){
+  var m=getChat(P().id)[i];
+  if(m)importReturn('Gemini',m.t);
+}
+function sendChat(){
+  var p=P();
+  if(chatBusy)return;
+  var txt=$id('c_in').value.trim();
+  if(!txt)return;
+  var key=getKey();
+  if(!key){render();return;}
+  var hist=getChat(p.id);
+  hist.push({r:'user',t:txt});
+  setChat(p.id,hist);
+  hist=getChat(p.id);
+  chatBusy=true;chatErr='';chatDraft='';
+  render();
+  var sys='Tu es Gemini, assistant IA intégré à l\'application NexaMind AI. Réponds en français, de façon courte et claire. L\'utilisateur est débutant et travaille sur téléphone.\n\n'+
+    buildContext(p,'Gemini',false)+
+    '\n\nIMPORTANT : dans cette discussion, n\'ajoute le bloc NEXAMIND que si l\'utilisateur te le demande ou si tu as modifié des fichiers.';
+  var body={
+    systemInstruction:{parts:[{text:sys}]},
+    contents:hist.map(function(m){return {role:m.r,parts:[{text:m.t}]};})
+  };
+  var url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(getModel())+':generateContent';
+  fetch(url,{
+    method:'POST',
+    headers:{'Content-Type':'application/json','x-goog-api-key':key},
+    body:JSON.stringify(body)
+  }).then(function(r){
+    return r.json().then(function(j){return {ok:r.ok,j:j};});
+  }).then(function(x){
+    if(!x.ok){
+      var msg=(x.j&&x.j.error&&x.j.error.message)?x.j.error.message:'Erreur inconnue';
+      throw new Error(msg);
+    }
+    var parts=(x.j.candidates&&x.j.candidates[0]&&x.j.candidates[0].content&&x.j.candidates[0].content.parts)||[];
+    var out=parts.map(function(q){return q.text||'';}).join('');
+    if(!out)throw new Error('Réponse vide de Gemini. Réessaie.');
+    var h2=getChat(p.id);
+    h2.push({r:'model',t:out});
+    setChat(p.id,h2);
+    chatBusy=false;
+  }).catch(function(e){
+    var h3=getChat(p.id);
+    if(h3.length&&h3[h3.length-1].r==='user'){h3.pop();setChat(p.id,h3);}
+    chatDraft=txt;
+    chatErr='Erreur : '+e.message;
+    chatBusy=false;
+  }).then(function(){
+    if(cur===p.id&&tab==='chat')render();
+  });
+}
+
 /* ---------- Rapport de continuité ---------- */
 function contCard(p){
   var t=p.tasks,fl=ensureFiles(p);
@@ -546,9 +654,10 @@ function parseReturn(txt){
   });
   return out;
 }
-function importReturn(){
+function importReturn(iaArg,txtArg){
   var p=P();
-  var ia=$id('im_ia').value,txt=$id('im_txt').value;
+  var ia=iaArg||$id('im_ia').value;
+  var txt=(txtArg!==undefined)?txtArg:$id('im_txt').value;
   if(!txt.trim()){alert('Colle d\'abord la réponse de l\'IA.');return;}
   var r=parseReturn(txt);
   if(!r){alert('Je ne trouve pas le bloc NEXAMIND dans cette réponse. Demande à l\'IA de le refaire avec le format du contexte.');return;}
