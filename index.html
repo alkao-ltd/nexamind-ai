@@ -43,13 +43,13 @@ var cur=null;
 var tab='passeport';
 var TYPES=['Développement d\'application','Site web','Entrepreneuriat','Commerce en ligne','Rédaction','Étude de marché','Formation','Autre'];
 var STATUS=['Restante','En cours','Terminée'];
-var IAS=['Claude','DeepSeek','Grok','ChatGPT','Gemini','Mistral','Perplexity','OpenCode (PC)','Autre'];
+var IAS=['Claude','DeepSeek','Grok','ChatGPT','Gemini','Mistral','OpenRouter','Perplexity','OpenCode (PC)','Autre'];
 var AUTH=['Moi'].concat(IAS);
 var openFileId=null,editBase=0,lastCtx='',trIa='DeepSeek',trSize='court';
 var chatBusy=false,chatDraft='',chatErr='';
 var PROV={
   Gemini:{keyName:'nexamind_gemini_key',model:'gemini-3.5-flash-lite',link:'https://aistudio.google.com/apikey'},
-  Mistral:{keyName:'nexamind_mistral_key',model:'mistral-small-latest',link:'https://console.mistral.ai/api-keys'}
+  OpenRouter:{keyName:'nexamind_openrouter_key',model:'openrouter/free',link:'https://openrouter.ai/settings/keys'}
 };
 
 window.addEventListener('error',function(ev){setStatus('Erreur : '+ev.message+' (ligne '+ev.lineno+')',true);});
@@ -404,7 +404,7 @@ function restoreFile(id,n){
   render();
 }
 
-/* ---------- Onglet Discussion (Gemini, Mistral) ---------- */
+/* ---------- Onglet Discussion (Gemini, OpenRouter) ---------- */
 function chatIa(){try{var v=localStorage.getItem('nexamind_chat_ia');return PROV[v]?v:'Gemini';}catch(e){return 'Gemini';}}
 function setChatIa(v){
   try{localStorage.setItem('nexamind_chat_ia',v);}catch(e){}
@@ -419,7 +419,7 @@ function tabChat(p){
   var ia=chatIa();
   var h='<div class="card"><b>Discussion</b>'+
   '<label>IA qui répond</label><select onchange="setChatIa(this.value)">'+opts(Object.keys(PROV),ia)+'</select>'+
-  '<div class="muted" style="margin-top:6px">L\'IA connaît le passeport de ce projet. La discussion est commune aux deux IA.</div></div>';
+  '<div class="muted" style="margin-top:6px">L\'IA connaît le passeport de ce projet. La discussion est commune aux IA.</div></div>';
   var key=getKey(ia);
   if(!key){
     return h+'<div class="card"><b>Connexion à '+esc(ia)+'</b>'+
@@ -494,18 +494,18 @@ function callGemini(key,model,sys,hist){
     return parts.map(function(q){return q.text||'';}).join('');
   });
 }
-function callMistral(key,model,sys,hist){
+function callOpenRouter(key,model,sys,hist){
   var msgs=[{role:'system',content:sys}].concat(hist.map(function(m){
     return {role:(m.r==='user'?'user':'assistant'),content:m.t};
   }));
-  return fetch('https://api.mistral.ai/v1/chat/completions',{
+  return fetch('https://openrouter.ai/api/v1/chat/completions',{
     method:'POST',
     headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
     body:JSON.stringify({model:model,messages:msgs})
   }).then(function(r){
     return r.json().then(function(j){return {ok:r.ok,j:j};});
   }).then(function(x){
-    if(!x.ok)throw new Error(errText(x.j));
+    if(!x.ok||(x.j&&x.j.error))throw new Error(errText(x.j));
     var c=x.j.choices&&x.j.choices[0]&&x.j.choices[0].message&&x.j.choices[0].message.content;
     if(Array.isArray(c))c=c.map(function(q){return q.text||'';}).join('');
     return c||'';
@@ -525,10 +525,10 @@ function sendChat(){
   hist=getChat(p.id);
   chatBusy=true;chatErr='';chatDraft='';
   render();
-  var sys='Tu es '+ia+', assistant IA intégré à l\'application NexaMind AI. Réponds en français, de façon courte et claire. L\'utilisateur est débutant et travaille sur téléphone.\n\n'+
+  var sys='Tu es un assistant IA intégré à l\'application NexaMind AI. Réponds en français, de façon courte et claire. L\'utilisateur est débutant et travaille sur téléphone.\n\n'+
     buildContext(p,ia,false)+
     '\n\nIMPORTANT : dans cette discussion, n\'ajoute le bloc NEXAMIND que si l\'utilisateur te le demande ou si tu as modifié des fichiers.';
-  var call=(ia==='Mistral')?callMistral:callGemini;
+  var call=(ia==='OpenRouter')?callOpenRouter:callGemini;
   call(key,getModel(ia),sys,hist).then(function(out){
     if(!out)throw new Error('Réponse vide de '+ia+'. Réessaie.');
     var h2=getChat(p.id);
