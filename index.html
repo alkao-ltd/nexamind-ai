@@ -29,6 +29,7 @@ h2{margin:8px 0}
 #status{padding:6px 14px;font-size:13px;color:#6b7280;min-height:24px}
 .msg{white-space:pre-wrap;word-break:break-word;font-size:15px;line-height:1.4}
 .me{background:#eef2ff}
+.keybox{-webkit-text-security:disc}
 </style>
 </head>
 <body>
@@ -409,7 +410,7 @@ function tabChat(p){
   if(!key){
     return '<div class="card"><b>Connexion à Gemini</b>'+
     '<div class="muted">Colle ta clé Gemini (celle de Google AI Studio). Elle reste seulement sur ce téléphone.</div>'+
-    '<label>Clé Gemini</label><input id="g_key" type="password" autocomplete="off" placeholder="Colle la clé ici">'+
+    '<label>Clé Gemini</label><input id="g_key" class="keybox" type="text" name="gemini_cle_api" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Colle la clé ici">'+
     '<button onclick="saveKey()">Enregistrer la clé</button></div>';
   }
   var hist=getChat(p.id);
