@@ -49,8 +49,11 @@ var openFileId=null,editBase=0,lastCtx='',trIa='DeepSeek',trSize='court';
 var chatBusy=false,chatDraft='',chatErr='';
 var PROV={
   Gemini:{keyName:'nexamind_gemini_key',model:'gemini-3.5-flash-lite',link:'https://aistudio.google.com/apikey'},
-  OpenRouter:{keyName:'nexamind_openrouter_key',model:'openrouter/free',link:'https://openrouter.ai/settings/keys'}
+  OpenRouter:{keyName:'nexamind_openrouter_key',model:'openrouter/free',link:'https://openrouter.ai/settings/keys'},
+  Mistral:{keyName:'nexamind_mistral_key',model:'mistral-small-latest',link:'https://console.mistral.ai/api-keys'}
 };
+var CHAT_LIST=['Claude','DeepSeek','ChatGPT','Mistral','Gemini','Grok','Perplexity','OpenRouter'];
+var AUTO_ORDER=['Gemini','OpenRouter','Mistral'];
 
 window.addEventListener('error',function(ev){setStatus('Erreur : '+ev.message+' (ligne '+ev.lineno+')',true);});
 
@@ -404,22 +407,47 @@ function restoreFile(id,n){
   render();
 }
 
-/* ---------- Onglet Discussion (Gemini, OpenRouter) ---------- */
-function chatIa(){try{var v=localStorage.getItem('nexamind_chat_ia');return PROV[v]?v:'Gemini';}catch(e){return 'Gemini';}}
+/* ---------- Onglet Discussion (plusieurs IA, basculement automatique) ---------- */
+function chatIa(){try{var v=localStorage.getItem('nexamind_chat_ia');return CHAT_LIST.indexOf(v)>=0?v:'Gemini';}catch(e){return 'Gemini';}}
 function setChatIa(v){
   try{localStorage.setItem('nexamind_chat_ia',v);}catch(e){}
   chatErr='';
   render();
 }
-function getKey(ia){try{return localStorage.getItem(PROV[ia].keyName)||'';}catch(e){return '';}}
+function autoOn(){try{return localStorage.getItem('nexamind_auto')!=='0';}catch(e){return true;}}
+function setAuto(v){
+  try{localStorage.setItem('nexamind_auto',v);}catch(e){}
+  render();
+}
+function getKey(ia){try{return PROV[ia]?(localStorage.getItem(PROV[ia].keyName)||''):'';}catch(e){return '';}}
 function getModel(ia){try{return localStorage.getItem('nexamind_model_'+ia)||PROV[ia].model;}catch(e){return PROV[ia].model;}}
 function getChat(id){try{return JSON.parse(localStorage.getItem('nexamind_chat_'+id))||[];}catch(e){return [];}}
 function setChat(id,arr){try{localStorage.setItem('nexamind_chat_'+id,JSON.stringify(arr.slice(-30)));}catch(e){}}
+function iaOptions(sel){
+  return CHAT_LIST.map(function(n){
+    var lab=PROV[n]?n:n+' (transfert manuel)';
+    return '<option value="'+esc(n)+'"'+(n===sel?' selected':'')+'>'+esc(lab)+'</option>';
+  }).join('');
+}
+function goTransfer(n){
+  trIa=n;
+  tab='transfert';
+  render();
+  window.scrollTo(0,0);
+}
 function tabChat(p){
   var ia=chatIa();
   var h='<div class="card"><b>Discussion</b>'+
-  '<label>IA qui répond</label><select onchange="setChatIa(this.value)">'+opts(Object.keys(PROV),ia)+'</select>'+
-  '<div class="muted" style="margin-top:6px">L\'IA connaît le passeport de ce projet. La discussion est commune aux IA.</div></div>';
+  '<label>IA qui répond</label><select onchange="setChatIa(this.value)">'+iaOptions(ia)+'</select>'+
+  '<label>Si l\'IA échoue</label><select onchange="setAuto(this.value)">'+
+  '<option value="1"'+(autoOn()?' selected':'')+'>Passer à la suivante automatiquement</option>'+
+  '<option value="0"'+(autoOn()?'':' selected')+'>Ne pas basculer</option></select>'+
+  '<div class="muted" style="margin-top:6px">Ordre de secours : '+esc(AUTO_ORDER.join(' → '))+' (seulement les IA dont la clé est enregistrée). La discussion est commune aux IA.</div></div>';
+  if(!PROV[ia]){
+    return h+'<div class="card"><b>'+esc(ia)+' : transfert manuel</b>'+
+    '<div class="muted">'+esc(ia)+' n\'a pas de clé gratuite pour l\'application. Prépare le contexte dans l\'onglet Transfert, colle-le dans '+esc(ia)+', puis réimporte sa réponse.</div>'+
+    '<button onclick="goTransfer(\''+esc(ia)+'\')">Aller au Transfert</button></div>';
+  }
   var key=getKey(ia);
   if(!key){
     return h+'<div class="card"><b>Connexion à '+esc(ia)+'</b>'+
@@ -432,6 +460,7 @@ function tabChat(p){
   hist.forEach(function(m,i){
     var isMe=m.r==='user';
     h+='<div class="card msg'+(isMe?' me':'')+'"><div class="muted">'+(isMe?'Moi':esc(m.ia||'Gemini'))+'</div>'+esc(m.t);
+    if(m.note)h+='<div class="muted" style="margin-top:8px">'+esc(m.note)+'</div>';
     if(!isMe&&(m.t.indexOf('=== NEXAMIND ===')>=0||m.t.indexOf('=== FICHIER:')>=0)){
       h+='<br><button class="small sec" onclick="importChat('+i+')">Importer dans le projet</button>';
     }
@@ -443,6 +472,7 @@ function tabChat(p){
   h+='<div class="card"><label>Ton message</label><textarea id="c_in">'+esc(chatDraft)+'</textarea>'+
   '<button onclick="sendChat()"'+(chatBusy?' disabled':'')+'>Envoyer à '+esc(ia)+'</button>'+
   '<button class="sec" onclick="clearChat()">Effacer la discussion</button>'+
+  '<button class="sec" onclick="changeModel()">Changer le modèle de '+esc(ia)+'</button>'+
   '<button class="sec" onclick="changeKey()">Changer la clé de '+esc(ia)+'</button></div>';
   return h;
 }
@@ -457,6 +487,17 @@ function changeKey(){
   var ia=chatIa();
   if(!confirm('Supprimer la clé de '+ia+' de ce téléphone ? Tu pourras en coller une autre.'))return;
   try{localStorage.removeItem(PROV[ia].keyName);}catch(e){}
+  render();
+}
+function changeModel(){
+  var ia=chatIa();
+  var v=prompt('Nom du modèle pour '+ia+' (laisse vide pour remettre le modèle par défaut) :',getModel(ia));
+  if(v===null)return;
+  v=v.trim();
+  try{
+    if(v)localStorage.setItem('nexamind_model_'+ia,v);
+    else localStorage.removeItem('nexamind_model_'+ia);
+  }catch(e){}
   render();
 }
 function clearChat(){
@@ -494,11 +535,11 @@ function callGemini(key,model,sys,hist){
     return parts.map(function(q){return q.text||'';}).join('');
   });
 }
-function callOpenRouter(key,model,sys,hist){
+function callOpenAIStyle(url,key,model,sys,hist){
   var msgs=[{role:'system',content:sys}].concat(hist.map(function(m){
     return {role:(m.r==='user'?'user':'assistant'),content:m.t};
   }));
-  return fetch('https://openrouter.ai/api/v1/chat/completions',{
+  return fetch(url,{
     method:'POST',
     headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
     body:JSON.stringify({model:model,messages:msgs})
@@ -511,28 +552,51 @@ function callOpenRouter(key,model,sys,hist){
     return c||'';
   });
 }
+function callOpenRouter(key,model,sys,hist){
+  return callOpenAIStyle('https://openrouter.ai/api/v1/chat/completions',key,model,sys,hist);
+}
+function callMistral(key,model,sys,hist){
+  return callOpenAIStyle('https://api.mistral.ai/v1/chat/completions',key,model,sys,hist);
+}
+var CALLERS={Gemini:callGemini,OpenRouter:callOpenRouter,Mistral:callMistral};
 function sendChat(){
   var p=P();
   if(chatBusy)return;
   var ia=chatIa();
+  if(!PROV[ia]){render();return;}
   var txt=$id('c_in').value.trim();
   if(!txt)return;
-  var key=getKey(ia);
-  if(!key){render();return;}
+  if(!getKey(ia)){render();return;}
   var hist=getChat(p.id);
   hist.push({r:'user',t:txt});
   setChat(p.id,hist);
   hist=getChat(p.id);
+  var order=[ia];
+  if(autoOn()){
+    AUTO_ORDER.forEach(function(n){if(n!==ia&&getKey(n))order.push(n);});
+  }
   chatBusy=true;chatErr='';chatDraft='';
   render();
-  var sys='Tu es un assistant IA intégré à l\'application NexaMind AI. Réponds en français, de façon courte et claire. L\'utilisateur est débutant et travaille sur téléphone.\n\n'+
-    buildContext(p,ia,false)+
-    '\n\nIMPORTANT : dans cette discussion, n\'ajoute le bloc NEXAMIND que si l\'utilisateur te le demande ou si tu as modifié des fichiers.';
-  var call=(ia==='OpenRouter')?callOpenRouter:callGemini;
-  call(key,getModel(ia),sys,hist).then(function(out){
-    if(!out)throw new Error('Réponse vide de '+ia+'. Réessaie.');
+  var errs=[];
+  function attempt(i){
+    var cand=order[i];
+    var sys='Tu es un assistant IA intégré à l\'application NexaMind AI. Réponds en français, de façon courte et claire. L\'utilisateur est débutant et travaille sur téléphone.\n\n'+
+      buildContext(p,cand,false)+
+      '\n\nIMPORTANT : dans cette discussion, n\'ajoute le bloc NEXAMIND que si l\'utilisateur te le demande ou si tu as modifié des fichiers.';
+    return CALLERS[cand](getKey(cand),getModel(cand),sys,hist).then(function(out){
+      if(!out)throw new Error('Réponse vide');
+      return {out:out,cand:cand};
+    }).catch(function(e){
+      errs.push(cand+' : '+e.message);
+      if(i+1<order.length)return attempt(i+1);
+      throw new Error(errs.join(' | '));
+    });
+  }
+  attempt(0).then(function(r){
     var h2=getChat(p.id);
-    h2.push({r:'model',t:out,ia:ia});
+    var m={r:'model',t:r.out,ia:r.cand};
+    if(errs.length)m.note='Basculé automatiquement. '+errs.join(' | ');
+    h2.push(m);
     setChat(p.id,h2);
     chatBusy=false;
   }).catch(function(e){
