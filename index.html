@@ -86,4 +86,976 @@ function P(){return S.projects.find(function(p){return p.id===cur;});}
 function ensureFiles(p){if(!p.files)p.files=[];return p.files;}
 function opts(list,sel){
   return list.map(function(x){
-    return '<option'+(x===sel?' selected':'')+'>'+
+    return '<option'+(x===sel?' selected':'')+'>'+esc(x)+'</option>';
+  }).join('');
+}
+function tooBig(p,extra){
+  if(JSON.stringify(p).length+extra>700000){
+    alert('Projet trop gros pour la sauvegarde en ligne gratuite. Enregistre moins de contenu.');
+    return true;
+  }
+  return false;
+}
+function setStatus(t,err){
+  var s=$id('status');
+  if(s){s.textContent=t;s.style.color=err?'#dc2626':'#6b7280';}
+}
+function cloudPush(p){
+  if(!window.cloud||!cloud.user())return;
+  cloud.push(p).then(function(){setStatus('☁ Sauvegardé en ligne');})
+  .catch(function(e){setStatus('Erreur cloud : '+(e.code||e.message),true);});
+}
+function touch(p,msg){
+  p.updatedAt=now();
+  p.version=(p.version||1)+1;
+  p.log.unshift({date:now(),text:msg});
+  save();
+  cloudPush(p);
+}
+function backup(p){
+  S.backups.unshift({date:now(),project:JSON.parse(JSON.stringify(p))});
+  S.backups=S.backups.slice(0,20);
+}
+function render(){
+  $id('app').innerHTML=cur?viewProject():viewList();
+}
+
+/* ---------- Compte et synchronisation ---------- */
+function viewAccount(){
+  if(!window.cloud)return '<div class="card"><b>Compte</b><div class="muted">Mode hors connexion : sauvegarde sur ce téléphone seulement.</div></div>';
+  var u=cloud.user();
+  if(u)return '<div class="card"><b>Compte</b><div class="muted">Connecté : '+esc(u.email)+'</div>'+
+    '<button onclick="doSync()">Synchroniser maintenant</button>'+
+    '<button class="sec" onclick="doLogout()">Se déconnecter</button></div>';
+  return '<div class="card"><b>Compte (sauvegarde en ligne)</b>'+
+    '<label>Email</label><input id="a_mail" type="email" autocomplete="email">'+
+    '<label>Mot de passe (6 caractères minimum)</label><input id="a_pass" type="password" autocomplete="current-password">'+
+    '<button onclick="doLogin()">Se connecter</button>'+
+    '<button class="sec" onclick="doSignup()">Créer un compte</button></div>';
+}
+function authErr(e){return 'Erreur : '+(e.code||e.message);}
+async function doLogin(){
+  var m=$id('a_mail').value.trim(),p=$id('a_pass').value;
+  if(!m||!p){alert('Écris ton email et ton mot de passe.');return;}
+  try{await cloud.login(m,p);}catch(e){alert(authErr(e));}
+}
+async function doSignup(){
+  var m=$id('a_mail').value.trim(),p=$id('a_pass').value;
+  if(!m||!p){alert('Écris ton email et ton mot de passe.');return;}
+  if(p.length<6){alert('Le mot de passe doit avoir au moins 6 caractères.');return;}
+  try{await cloud.signup(m,p);}catch(e){alert(authErr(e));}
+}
+async function doLogout(){
+  try{await cloud.logout();setStatus('');}catch(e){alert(authErr(e));}
+}
+function doSync(){syncAll();}
+window.onAuth=function(){
+  render();
+  if(window.cloud&&cloud.user())syncAll();
+};
+async function syncAll(){
+  if(!window.cloud||!cloud.user())return;
+  setStatus('Synchronisation en cours…');
+  try{
+    var remote=await cloud.list();
+    var seen={};
+    for(var i=0;i<remote.length;i++){
+      var rp;
+      try{rp=JSON.parse(remote[i].data);}catch(e){continue;}
+      seen[rp.id]=1;
+      var li=S.projects.findIndex(function(x){return x.id===rp.id;});
+      if(li<0){S.projects.unshift(rp);continue;}
+      var l=S.projects[li];
+      if(l.version===rp.version&&l.updatedAt===rp.updatedAt)continue;
+      var lt=new Date(l.updatedAt),rt=new Date(rp.updatedAt);
+      if(rt>lt&&rp.version>=l.version){
+        backup(l);S.projects[li]=rp;
+      }else if(lt>rt&&l.version>=rp.version){
+        await cloud.push(l);
+      }else{
+        var keepLocal=confirm('Conflit sur « '+l.name+' ».\nOK = garder la version de ce téléphone.\nAnnuler = prendre la version en ligne.\nL\'autre version sera sauvegardée.');
+        if(keepLocal){backup(rp);await cloud.push(l);}
+        else{backup(l);S.projects[li]=rp;}
+      }
+    }
+    for(var j=0;j<S.projects.length;j++){
+      if(!seen[S.projects[j].id])await cloud.push(S.projects[j]);
+    }
+    save();
+    render();
+    setStatus('☁ Synchronisé');
+  }catch(e){setStatus('Erreur de synchronisation : '+(e.code||e.message),true);}
+}
+
+/* ---------- Liste des projets ---------- */
+function viewList(){
+  var h=viewAccount();
+  h+='<div class="card"><h2>Nouveau projet</h2>'+
+  '<label>Nom du projet</label><input id="n_name" placeholder="Ex : Ma boutique">'+
+  '<label>Type</label><select id="n_type">'+TYPES.map(function(t){return '<option>'+esc(t)+'</option>';}).join('')+'</select>'+
+  '<label>Objectif</label><textarea id="n_obj" placeholder="Que veux-tu réaliser ?"></textarea>'+
+  '<button onclick="createProject()">Créer le projet</button></div>';
+  h+='<h2>Mes projets ('+S.projects.length+')</h2>';
+  if(!S.projects.length)h+='<p class="muted">Aucun projet pour le moment.</p>';
+  S.projects.forEach(function(p){
+    h+='<div class="card"><b>'+esc(p.name)+'</b><div class="muted">'+esc(p.type)+' · modifié '+fmt(p.updatedAt)+'</div>'+
+    '<button onclick="openProject(\''+p.id+'\')">Ouvrir</button></div>';
+  });
+  h+='<div class="card"><h2>Importer un passeport</h2><input type="file" accept=".json" onchange="importFile(this)"></div>';
+  return h;
+}
+function createProject(){
+  var name=$id('n_name').value.trim();
+  if(!name){alert('Écris un nom de projet.');return;}
+  var p={id:uid(),name:name,type:$id('n_type').value,
+    createdAt:now(),updatedAt:now(),version:1,
+    passport:{objective:$id('n_obj').value.trim(),instructions:'',specs:'',tech:'',nextAction:'',situation:''},
+    decisions:[],tasks:[],files:[],log:[{date:now(),text:'Projet créé'}]};
+  S.projects.unshift(p);
+  if(save()){cloudPush(p);cur=p.id;tab='passeport';render();}
+}
+function openProject(id){cur=id;tab='passeport';openFileId=null;lastCtx='';lastResume='';chatDraft='';chatErr='';render();window.scrollTo(0,0);}
+function back(){cur=null;openFileId=null;lastCtx='';lastResume='';render();}
+function setTab(t){tab=t;render();}
+
+/* ---------- Vue projet ---------- */
+function viewProject(){
+  var p=P();
+  var T=['passeport','decisions','taches','fichiers','chat','transfert','historique','export'];
+  var N={passeport:'Passeport',decisions:'Décisions',taches:'Tâches',fichiers:'Fichiers',chat:'Discussion',transfert:'Transfert',historique:'Historique',export:'Export'};
+  var h='<button class="sec" onclick="back()">← Mes projets</button><h2>'+esc(p.name)+'</h2>'+
+  '<div class="tabs">'+T.map(function(t){
+    return '<button class="'+(t===tab?'on':'')+'" onclick="setTab(\''+t+'\')">'+N[t]+'</button>';
+  }).join('')+'</div>';
+  if(tab==='passeport')h+=tabPassport(p);
+  if(tab==='decisions')h+=tabDecisions(p);
+  if(tab==='taches')h+=tabTasks(p);
+  if(tab==='fichiers')h+=tabFiles(p);
+  if(tab==='chat')h+=tabChat(p);
+  if(tab==='transfert')h+=tabTransfer(p);
+  if(tab==='historique')h+=tabLog(p);
+  if(tab==='export')h+=tabExport(p);
+  return h;
+}
+function field(id,label,val){
+  return '<label>'+label+'</label><textarea id="f_'+id+'">'+esc(val)+'</textarea>';
+}
+function tabPassport(p){
+  var q=p.passport;
+  return '<div class="card"><div class="muted">Version '+p.version+' · '+esc(p.type)+'</div>'+
+  field('objective','Objectif',q.objective)+
+  field('instructions','Instructions permanentes',q.instructions)+
+  field('specs','Cahier des charges',q.specs)+
+  field('tech','Technologies utilisées',q.tech)+
+  field('nextAction','Prochaine action recommandée',q.nextAction)+
+  '<button onclick="savePassport()">Enregistrer le passeport</button></div>';
+}
+function savePassport(){
+  var p=P();
+  ['objective','instructions','specs','tech','nextAction'].forEach(function(k){
+    p.passport[k]=$id('f_'+k).value.trim();
+  });
+  touch(p,'Passeport mis à jour');
+  alert('Passeport enregistré.');
+  render();
+}
+function tabDecisions(p){
+  var h='<div class="card"><label>Nouvelle décision</label><textarea id="d_new" placeholder="Ex : On utilise Firebase"></textarea>'+
+  '<button onclick="addDecision()">Ajouter</button></div>';
+  p.decisions.forEach(function(d){
+    h+='<div class="card">'+esc(d.text)+'<div class="muted">'+fmt(d.date)+'</div></div>';
+  });
+  if(!p.decisions.length)h+='<p class="muted">Aucune décision enregistrée.</p>';
+  return h;
+}
+function addDecision(){
+  var t=$id('d_new').value.trim();
+  if(!t)return;
+  var p=P();
+  p.decisions.unshift({id:uid(),text:t,date:now()});
+  touch(p,'Décision ajoutée');
+  render();
+}
+function tabTasks(p){
+  var h='<div class="card"><label>Nouvelle tâche</label><input id="t_new" placeholder="Ex : Créer la page d\'accueil">'+
+  '<button onclick="addTask()">Ajouter</button></div>';
+  p.tasks.forEach(function(t){
+    h+='<div class="card">'+esc(t.text)+'<br>'+
+    '<button class="small" onclick="cycleTask(\''+t.id+'\')">'+STATUS[t.s]+'</button>'+
+    '<button class="small red" onclick="delTask(\''+t.id+'\')">Supprimer</button></div>';
+  });
+  if(!p.tasks.length)h+='<p class="muted">Aucune tâche.</p>';
+  return h;
+}
+function addTask(){
+  var t=$id('t_new').value.trim();
+  if(!t)return;
+  var p=P();
+  p.tasks.push({id:uid(),text:t,s:0});
+  touch(p,'Tâche ajoutée : '+t);
+  render();
+}
+function cycleTask(id){
+  var p=P();
+  var t=p.tasks.find(function(x){return x.id===id;});
+  t.s=(t.s+1)%3;
+  touch(p,'Tâche « '+t.text+' » : '+STATUS[t.s]);
+  render();
+}
+function delTask(id){
+  if(!confirm('Supprimer cette tâche ?'))return;
+  var p=P();
+  p.tasks=p.tasks.filter(function(x){return x.id!==id;});
+  touch(p,'Tâche supprimée');
+  render();
+}
+function tabLog(p){
+  var h='';
+  p.log.forEach(function(l){
+    h+='<div class="card">'+esc(l.text)+'<div class="muted">'+fmt(l.date)+'</div></div>';
+  });
+  return h;
+}
+function tabExport(p){
+  return '<div class="card"><button onclick="exportJSON()">Exporter le passeport (JSON)</button>'+
+  '<button class="sec" onclick="exportMD()">Exporter le résumé (Markdown)</button></div>'+
+  '<div class="card"><button class="red" onclick="deleteProject()">Supprimer ce projet</button>'+
+  '<div class="muted">Une sauvegarde est gardée sur ce téléphone avant suppression.</div></div>';
+}
+
+/* ---------- Onglet Fichiers ---------- */
+function tabFiles(p){
+  var fl=ensureFiles(p);
+  var h='<div class="card"><b>Ajouter ou mettre à jour un fichier</b>'+
+  '<label>Nom du fichier</label><input id="fl_name" placeholder="Ex : index.html">'+
+  '<label>Contenu</label><textarea id="fl_content" style="min-height:140px"></textarea>'+
+  '<label>Fait par</label><select id="fl_by">'+opts(AUTH,'Moi')+'</select>'+
+  '<button onclick="saveFile()">Enregistrer</button></div>';
+  fl.forEach(function(f){
+    var last=f.versions[f.versions.length-1];
+    h+='<div class="card"><b>'+esc(f.name)+'</b><div class="muted">Version '+last.n+' · par '+esc(last.by)+' · '+fmt(last.date)+'</div>'+
+    '<button class="small" onclick="openFile(\''+f.id+'\')">'+(openFileId===f.id?'Fermer':'Ouvrir')+'</button></div>';
+    if(openFileId===f.id)h+=fileDetail(f,last);
+  });
+  if(!fl.length)h+='<p class="muted">Aucun fichier enregistré.</p>';
+  return h;
+}
+function fileDetail(f,last){
+  var h='<div class="card"><b>'+esc(f.name)+' : version '+last.n+'</b>'+
+  '<textarea id="fe_content" style="min-height:160px">'+esc(last.content)+'</textarea>'+
+  '<label>Fait par</label><select id="fe_by">'+opts(AUTH,'Moi')+'</select>'+
+  '<button onclick="updateFile(\''+f.id+'\')">Enregistrer une nouvelle version</button>'+
+  '<h2>Versions</h2>';
+  f.versions.slice().reverse().forEach(function(v){
+    h+='<div class="muted" style="margin-top:8px">v'+v.n+' · '+esc(v.by)+' · '+fmt(v.date)+'</div>';
+    if(v.n!==last.n)h+='<button class="small sec" onclick="restoreFile(\''+f.id+'\','+v.n+')">Restaurer cette version</button>';
+  });
+  return h+'</div>';
+}
+function openFile(id){
+  var p=P();
+  if(openFileId===id){openFileId=null;}
+  else{
+    openFileId=id;
+    var f=p.files.find(function(x){return x.id===id;});
+    editBase=f.versions[f.versions.length-1].n;
+  }
+  render();
+}
+function saveFile(){
+  var p=P();
+  var name=$id('fl_name').value.trim(),content=$id('fl_content').value,by=$id('fl_by').value;
+  if(!name){alert('Écris le nom du fichier.');return;}
+  if(!content){alert('Le contenu est vide.');return;}
+  if(tooBig(p,content.length))return;
+  var f=ensureFiles(p).find(function(x){return x.name===name;});
+  var h=hash(content);
+  if(f){
+    var last=f.versions[f.versions.length-1];
+    if(last.hash===h){alert('Aucun changement : même contenu que la version '+last.n+'.');return;}
+    f.versions.push({n:last.n+1,date:now(),by:by,hash:h,content:content});
+    touch(p,'Fichier '+name+' : version '+(last.n+1)+' ('+by+')');
+  }else{
+    p.files.push({id:uid(),name:name,versions:[{n:1,date:now(),by:by,hash:h,content:content}]});
+    touch(p,'Fichier ajouté : '+name+' ('+by+')');
+  }
+  render();
+}
+function updateFile(id){
+  var p=P();
+  var f=p.files.find(function(x){return x.id===id;});
+  var last=f.versions[f.versions.length-1];
+  if(last.n!==editBase){
+    alert('CONFLIT : une version plus récente existe (v'+last.n+'). Ferme et rouvre le fichier avant de modifier.');
+    return;
+  }
+  var c=$id('fe_content').value,by=$id('fe_by').value;
+  if(hash(c)===last.hash){alert('Aucun changement.');return;}
+  if(tooBig(p,c.length))return;
+  f.versions.push({n:last.n+1,date:now(),by:by,hash:hash(c),content:c});
+  editBase=last.n+1;
+  touch(p,'Fichier '+f.name+' : version '+(last.n+1)+' ('+by+')');
+  render();
+}
+function restoreFile(id,n){
+  var p=P();
+  var f=p.files.find(function(x){return x.id===id;});
+  var v=f.versions.find(function(x){return x.n===n;});
+  var last=f.versions[f.versions.length-1];
+  if(!confirm('Restaurer la version '+n+' de '+f.name+' ?\nCela crée une nouvelle version (v'+(last.n+1)+'). Rien n\'est perdu.'))return;
+  if(tooBig(p,v.content.length))return;
+  f.versions.push({n:last.n+1,date:now(),by:'Restauration v'+n,hash:v.hash,content:v.content});
+  editBase=last.n+1;
+  touch(p,'Fichier '+f.name+' : restauration de la version '+n);
+  render();
+}
+
+/* ---------- Onglet Discussion (plusieurs IA, basculement automatique) ---------- */
+function chatIa(){try{var v=localStorage.getItem('nexamind_chat_ia');return CHAT_LIST.indexOf(v)>=0?v:'Gemini';}catch(e){return 'Gemini';}}
+function setChatIa(v){
+  try{localStorage.setItem('nexamind_chat_ia',v);}catch(e){}
+  chatErr='';
+  render();
+}
+function autoOn(){try{return localStorage.getItem('nexamind_auto')!=='0';}catch(e){return true;}}
+function setAuto(v){
+  try{localStorage.setItem('nexamind_auto',v);}catch(e){}
+  render();
+}
+function getKey(ia){try{return PROV[ia]?(localStorage.getItem(PROV[ia].keyName)||''):'';}catch(e){return '';}}
+function getModel(ia){try{return localStorage.getItem('nexamind_model_'+ia)||PROV[ia].model;}catch(e){return PROV[ia].model;}}
+function getChat(id){try{return JSON.parse(localStorage.getItem('nexamind_chat_'+id))||[];}catch(e){return [];}}
+function setChat(id,arr){try{localStorage.setItem('nexamind_chat_'+id,JSON.stringify(arr.slice(-30)));}catch(e){}}
+function iaOptions(sel){
+  return CHAT_LIST.map(function(n){
+    var lab=PROV[n]?n:n+' (transfert manuel)';
+    return '<option value="'+esc(n)+'"'+(n===sel?' selected':'')+'>'+esc(lab)+'</option>';
+  }).join('');
+}
+function goTransfer(n){
+  trIa=n;
+  tab='transfert';
+  render();
+  window.scrollTo(0,0);
+}
+function tabChat(p){
+  var ia=chatIa();
+  var h='<div class="card"><b>Discussion</b>'+
+  '<label>IA qui répond</label><select onchange="setChatIa(this.value)">'+iaOptions(ia)+'</select>'+
+  '<label>Si l\'IA échoue</label><select onchange="setAuto(this.value)">'+
+  '<option value="1"'+(autoOn()?' selected':'')+'>Passer à la suivante automatiquement</option>'+
+  '<option value="0"'+(autoOn()?'':' selected')+'>Ne pas basculer</option></select>'+
+  '<div class="muted" style="margin-top:6px">Ordre de secours : '+esc(AUTO_ORDER.join(' → '))+' (seulement les IA dont la clé est enregistrée). La discussion est commune aux IA.</div></div>';
+  if(!PROV[ia]){
+    return h+'<div class="card"><b>'+esc(ia)+' : transfert manuel</b>'+
+    '<div class="muted">'+esc(ia)+' n\'a pas de clé gratuite pour l\'application. Prépare le contexte dans l\'onglet Transfert, colle-le dans '+esc(ia)+', puis réimporte sa réponse.</div>'+
+    '<button onclick="goTransfer(\''+esc(ia)+'\')">Aller au Transfert</button></div>';
+  }
+  var key=getKey(ia);
+  if(!key){
+    return h+'<div class="card"><b>Connexion à '+esc(ia)+'</b>'+
+    '<div class="muted">Colle ta clé '+esc(ia)+'. Elle reste seulement sur ce téléphone.</div>'+
+    '<label>Clé '+esc(ia)+'</label><input id="g_key" class="keybox" type="text" name="cle_api_'+esc(ia)+'" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Colle la clé ici">'+
+    '<button onclick="saveKey()">Enregistrer la clé</button></div>';
+  }
+  var hist=getChat(p.id);
+  h+='<div class="muted" style="margin-bottom:8px">Modèle : '+esc(getModel(ia))+'</div>';
+  hist.forEach(function(m,i){
+    var isMe=m.r==='user';
+    h+='<div class="card msg'+(isMe?' me':'')+'"><div class="muted">'+(isMe?'Moi':esc(m.ia||'Gemini'))+'</div>'+esc(m.t);
+    if(m.note)h+='<div class="muted" style="margin-top:8px">'+esc(m.note)+'</div>';
+    if(!isMe&&(m.t.indexOf('=== NEXAMIND ===')>=0||m.t.indexOf('=== FICHIER:')>=0)){
+      h+='<br><button class="small sec" onclick="importChat('+i+')">Importer dans le projet</button>';
+    }
+    h+='</div>';
+  });
+  if(!hist.length)h+='<p class="muted">Aucun message. Écris le premier ci-dessous.</p>';
+  if(chatBusy)h+='<p class="muted">'+esc(ia)+' réfléchit…</p>';
+  if(chatErr)h+='<div class="card" style="color:#dc2626">'+esc(chatErr)+'</div>';
+  h+='<div class="card"><label>Ton message</label><textarea id="c_in">'+esc(chatDraft)+'</textarea>'+
+  '<button onclick="sendChat()"'+(chatBusy?' disabled':'')+'>Envoyer à '+esc(ia)+'</button>'+
+  '<button class="sec" onclick="clearChat()">Effacer la discussion</button>'+
+  '<button class="sec" onclick="changeModel()">Changer le modèle de '+esc(ia)+'</button>'+
+  '<button class="sec" onclick="changeKey()">Changer la clé de '+esc(ia)+'</button></div>';
+  return h;
+}
+function saveKey(){
+  var ia=chatIa();
+  var k=$id('g_key').value.trim();
+  if(k.length<20){alert('Cette clé semble trop courte. Copie-la en entier.');return;}
+  try{localStorage.setItem(PROV[ia].keyName,k);}catch(e){alert('Impossible de garder la clé : '+e.message);return;}
+  render();
+}
+function changeKey(){
+  var ia=chatIa();
+  if(!confirm('Supprimer la clé de '+ia+' de ce téléphone ? Tu pourras en coller une autre.'))return;
+  try{localStorage.removeItem(PROV[ia].keyName);}catch(e){}
+  render();
+}
+function changeModel(){
+  var ia=chatIa();
+  var v=prompt('Nom du modèle pour '+ia+' (laisse vide pour remettre le modèle par défaut) :',getModel(ia));
+  if(v===null)return;
+  v=v.trim();
+  try{
+    if(v)localStorage.setItem('nexamind_model_'+ia,v);
+    else localStorage.removeItem('nexamind_model_'+ia);
+  }catch(e){}
+  render();
+}
+function clearChat(){
+  if(!confirm('Effacer toute la discussion de ce projet ?'))return;
+  setChat(P().id,[]);
+  chatErr='';
+  render();
+}
+function importChat(i){
+  var m=getChat(P().id)[i];
+  if(m)importReturn(m.ia||'Gemini',m.t);
+}
+function errText(j){
+  if(!j)return 'Erreur inconnue';
+  if(j.error&&j.error.message)return j.error.message;
+  if(j.message)return typeof j.message==='string'?j.message:JSON.stringify(j.message).slice(0,300);
+  if(j.detail)return typeof j.detail==='string'?j.detail:JSON.stringify(j.detail).slice(0,300);
+  return JSON.stringify(j).slice(0,300);
+}
+function callGemini(key,model,sys,hist){
+  var body={
+    systemInstruction:{parts:[{text:sys}]},
+    contents:hist.map(function(m){return {role:m.r,parts:[{text:m.t}]};})
+  };
+  var url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent';
+  return fetch(url,{
+    method:'POST',
+    headers:{'Content-Type':'application/json','x-goog-api-key':key},
+    body:JSON.stringify(body)
+  }).then(function(r){
+    return r.json().then(function(j){return {ok:r.ok,j:j};});
+  }).then(function(x){
+    if(!x.ok)throw new Error(errText(x.j));
+    var parts=(x.j.candidates&&x.j.candidates[0]&&x.j.candidates[0].content&&x.j.candidates[0].content.parts)||[];
+    return parts.map(function(q){return q.text||'';}).join('');
+  });
+}
+function callOpenAIStyle(url,key,model,sys,hist){
+  var msgs=[{role:'system',content:sys}].concat(hist.map(function(m){
+    return {role:(m.r==='user'?'user':'assistant'),content:m.t};
+  }));
+  return fetch(url,{
+    method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
+    body:JSON.stringify({model:model,messages:msgs})
+  }).then(function(r){
+    return r.json().then(function(j){return {ok:r.ok,j:j};});
+  }).then(function(x){
+    if(!x.ok||(x.j&&x.j.error))throw new Error(errText(x.j));
+    var c=x.j.choices&&x.j.choices[0]&&x.j.choices[0].message&&x.j.choices[0].message.content;
+    if(Array.isArray(c))c=c.map(function(q){return q.text||'';}).join('');
+    return c||'';
+  });
+}
+function callOpenRouter(key,model,sys,hist){
+  return callOpenAIStyle('https://openrouter.ai/api/v1/chat/completions',key,model,sys,hist);
+}
+function callMistral(key,model,sys,hist){
+  return callOpenAIStyle('https://api.mistral.ai/v1/chat/completions',key,model,sys,hist);
+}
+var CALLERS={Gemini:callGemini,OpenRouter:callOpenRouter,Mistral:callMistral};
+function sendChat(){
+  var p=P();
+  if(chatBusy)return;
+  var ia=chatIa();
+  if(!PROV[ia]){render();return;}
+  var txt=$id('c_in').value.trim();
+  if(!txt)return;
+  if(!getKey(ia)){render();return;}
+  var hist=getChat(p.id);
+  hist.push({r:'user',t:txt});
+  setChat(p.id,hist);
+  hist=getChat(p.id);
+  var order=[ia];
+  if(autoOn()){
+    AUTO_ORDER.forEach(function(n){if(n!==ia&&getKey(n))order.push(n);});
+  }
+  chatBusy=true;chatErr='';chatDraft='';
+  render();
+  var errs=[];
+  function attempt(i){
+    var cand=order[i];
+    var sys='Tu es un assistant IA intégré à l\'application NexaMind AI. Réponds en français, de façon courte et claire. L\'utilisateur est débutant et travaille sur téléphone.\n\n'+
+      buildContext(p,cand,false)+
+      '\n\nIMPORTANT : dans cette discussion, n\'ajoute le bloc NEXAMIND que si l\'utilisateur te le demande ou si tu as modifié des fichiers.';
+    return CALLERS[cand](getKey(cand),getModel(cand),sys,hist).then(function(out){
+      if(!out)throw new Error('Réponse vide');
+      return {out:out,cand:cand};
+    }).catch(function(e){
+      errs.push(cand+' : '+e.message);
+      if(i+1<order.length)return attempt(i+1);
+      throw new Error(errs.join(' | '));
+    });
+  }
+  attempt(0).then(function(r){
+    var h2=getChat(p.id);
+    var m={r:'model',t:r.out,ia:r.cand};
+    if(errs.length)m.note='Basculé automatiquement. '+errs.join(' | ');
+    h2.push(m);
+    setChat(p.id,h2);
+    chatBusy=false;
+  }).catch(function(e){
+    var h3=getChat(p.id);
+    if(h3.length&&h3[h3.length-1].r==='user'){h3.pop();setChat(p.id,h3);}
+    chatDraft=txt;
+    chatErr='Erreur : '+e.message;
+    chatBusy=false;
+  }).then(function(){
+    if(cur===p.id&&tab==='chat')render();
+  });
+}
+
+/* ---------- Rapport de continuité ---------- */
+function contCard(p){
+  var t=p.tasks,fl=ensureFiles(p);
+  var done=t.filter(function(x){return x.s===2;}).length;
+  var prog=t.filter(function(x){return x.s===1;}).length;
+  var rest=t.filter(function(x){return x.s===0;}).length;
+  var warn=[];
+  if(!p.passport.objective)warn.push('Objectif manquant');
+  if(!p.passport.instructions)warn.push('Instructions permanentes manquantes');
+  if(!p.passport.nextAction)warn.push('Prochaine action manquante');
+  if(!fl.length)warn.push('Aucun fichier enregistré');
+  var h='<div class="card"><b>Rapport de continuité</b>'+
+  '<div class="muted">Tâches : '+done+' terminées, '+prog+' en cours, '+rest+' restantes<br>'+
+  'Fichiers : '+fl.length+'<br>Version du passeport : '+p.version+'</div>';
+  if(warn.length)h+='<div style="color:#dc2626;margin-top:8px;font-size:14px">À compléter : '+warn.map(esc).join(' · ')+'</div>';
+  else h+='<div style="color:#16a34a;margin-top:8px;font-size:14px">Le passeport est prêt pour un transfert.</div>';
+  h+='<div class="muted" style="margin-top:8px">Dernières modifications :</div>';
+  p.log.slice(0,3).forEach(function(l){h+='<div class="muted">· '+esc(l.text)+'</div>';});
+  h+='<div class="muted" style="margin-top:8px">Rappel : ce que dit une IA est déclaré, pas vérifié.</div></div>';
+  return h;
+}
+
+/* ---------- Reprise rapide (quand une IA est bloquée) ---------- */
+function saveSit(){
+  var el=$id('r_sit');
+  var p=P();
+  if(!el||!p)return;
+  var v=el.value.trim();
+  if(v===(p.passport.situation||''))return;
+  p.passport.situation=v;
+  touch(p,'Où on en est : mis à jour');
+}
+function getCode(){
+  return fetch(GH_URL+'?t='+Date.now(),{cache:'no-store'}).then(function(r){
+    if(!r.ok)throw new Error('GitHub a répondu '+r.status);
+    return r.text();
+  }).then(function(t){
+    ghCode=t;
+    ghInfo='Code récupéré : '+t.length+' caractères ('+fmt(now())+')';
+    return t;
+  });
+}
+function copyText(t){
+  if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(t);
+  return Promise.reject(new Error('copie non disponible'));
+}
+function buildResume(p,ia,code){
+  var F=String.fromCharCode(96,96,96),R=[];
+  R.push('Bonjour '+ia+'. Je reprends un travail commencé avec une autre IA qui a atteint sa limite. Tu ne vois pas notre ancienne conversation : tout ce qu\'il faut est ci-dessous.');
+  R.push('');
+  R.push('## Règles à respecter');
+  R.push('- Réponds en français, par étapes courtes, une étape à la fois.');
+  R.push('- Je suis débutant complet en programmation et je travaille seulement sur un téléphone Android.');
+  R.push('- Pour toute modification du code : donne le fichier COMPLET dans un seul bloc de code, à recoller en une fois. Jamais en morceaux, jamais en fichier joint.');
+  R.push('- Quand je dois faire une action sur un site, donne le lien direct.');
+  R.push('- Je modifie mes fichiers directement sur GitHub (dépôt alkao-ltd/nexamind-ai).');
+  R.push('- N\'invente rien. Si tu n\'es pas sûr, dis-le.');
+  R.push('');
+  R.push(buildContext(p,ia,false,true));
+  R.push('');
+  R.push('## Code actuel de index.html (depuis GitHub)');
+  if(code){R.push(F+'html');R.push(code);R.push(F);}
+  else R.push('(code non inclus : demande-moi de te le coller si tu en as besoin)');
+  R.push('');
+  R.push('## Ce que j\'attends de toi');
+  R.push('1. Lis la partie « Où on en est » ci-dessus.');
+  R.push('2. Si tu dois modifier le code, donne index.html complet dans un seul bloc de code.');
+  R.push('3. Sinon, réponds à ma demande en étapes courtes.');
+  return R.join('\n');
+}
+function runResume(n,open){
+  saveSit();
+  trIa=n;
+  var p=P();
+  ghInfo='Préparation du message…';
+  render();
+  var job=(resCode==='1')
+    ?getCode().catch(function(e){ghInfo='Code GitHub indisponible ('+e.message+').';return ghCode;})
+    :Promise.resolve('');
+  job.then(function(code){
+    var pp=P();
+    if(!pp||pp.id!==p.id)return;
+    lastResume=buildResume(pp,n,code);
+    copyText(lastResume).then(function(){
+      ghInfo='Message copié. Colle-le dans '+n+'.';
+      render();
+      if(open&&RLINKS[n]){try{window.open(RLINKS[n],'_blank');}catch(e){}}
+    }).catch(function(){
+      ghInfo='Copie automatique impossible. Appuie sur « Copier » sous le message.';
+      render();
+    });
+  });
+}
+function goIa(n){runResume(n,true);}
+function copyResume(){
+  if(!lastResume){alert('Prépare d\'abord le message.');return;}
+  copyText(lastResume).then(
+    function(){alert('Message copié. Colle-le dans '+trIa+'.');},
+    function(){alert('Copie automatique impossible. Sélectionne le texte du message à la main.');}
+  );
+}
+function pasteImport(){
+  if(!navigator.clipboard||!navigator.clipboard.readText){
+    alert('Ton navigateur ne permet pas ce bouton. Colle la réponse dans la case de la carte « 2. Importer la réponse de l\'IA » plus bas.');
+    return;
+  }
+  navigator.clipboard.readText().then(function(t){
+    if(!t||!t.trim()){alert('Le presse-papiers est vide. Copie d\'abord la réponse de l\'IA.');return;}
+    importReturn(trIa,t);
+  }).catch(function(){
+    alert('Autorisation refusée. Colle la réponse dans la case de la carte « 2. Importer la réponse de l\'IA » plus bas.');
+  });
+}
+function resumeCard(p){
+  var h='<div class="card"><b>Reprise rapide</b>'+
+  '<div class="muted">Quand une IA atteint sa limite : écris où tu en es, puis un seul appui copie le message et ouvre la suivante.</div>'+
+  '<label>Où on en est</label><textarea id="r_sit" onchange="saveSit()" placeholder="Ex : ma dernière demande, l\'erreur qui s\'affiche, ce qui marche déjà…">'+esc(p.passport.situation||'')+'</textarea>'+
+  '<label>Code de l\'application</label><select onchange="saveSit();resCode=this.value;render()">'+
+  '<option value="1"'+(resCode==='1'?' selected':'')+'>Avec le code GitHub (message long)</option>'+
+  '<option value="0"'+(resCode==='0'?' selected':'')+'>Sans le code (message court)</option></select>'+
+  ['DeepSeek','ChatGPT','Claude'].map(function(n){
+    return '<button onclick="goIa(\''+n+'\')">Copier et ouvrir '+n+'</button>';
+  }).join('')+
+  '<label>Autre IA</label><select onchange="saveSit();trIa=this.value;render()">'+opts(IAS,trIa)+'</select>'+
+  '<button class="sec" onclick="runResume(trIa,false)">Copier le message pour cette IA</button>';
+  if(ghInfo)h+='<div class="muted" style="margin-top:8px">'+esc(ghInfo)+'</div>';
+  if(lastResume){
+    h+='<textarea id="r_out" readonly style="min-height:120px;margin-top:12px">'+esc(lastResume)+'</textarea>'+
+    '<div class="muted">'+lastResume.length+' caractères</div>'+
+    '<button class="sec" onclick="copyResume()">Copier encore</button>';
+    if(RLINKS[trIa])h+='<a href="'+RLINKS[trIa]+'" target="_blank" rel="noopener" style="display:block;margin-top:12px;font-size:16px">Ouvrir '+esc(trIa)+'</a>';
+  }
+  h+='<div class="muted" style="margin-top:14px">Quand l\'IA a répondu : copie sa réponse, puis appuie ici.</div>'+
+  '<button onclick="pasteImport()">Coller et importer la réponse</button>';
+  return h+'</div>';
+}
+
+/* ---------- Onglet Transfert ---------- */
+function tabTransfer(p){
+  var h=resumeCard(p);
+  h+=contCard(p);
+  h+='<div class="card"><b>1. Préparer le contexte pour une IA</b>'+
+  '<label>IA qui va reprendre le travail</label><select id="tr_ia">'+opts(IAS,trIa)+'</select>'+
+  '<label>Taille</label><select id="tr_size">'+
+  '<option value="court"'+(trSize==='court'?' selected':'')+'>Court (l\'essentiel)</option>'+
+  '<option value="complet"'+(trSize==='complet'?' selected':'')+'>Complet (avec le contenu des fichiers)</option></select>'+
+  '<button onclick="prepareContext()">Préparer</button>';
+  if(lastCtx){
+    h+='<textarea id="tr_out" readonly style="min-height:200px;margin-top:12px">'+esc(lastCtx)+'</textarea>'+
+    '<div class="muted">'+lastCtx.length+' caractères</div>'+
+    '<button onclick="copyCtx()">Copier le contexte</button>'+
+    '<button class="sec" onclick="downloadCtx()">Télécharger en fichier Markdown</button>';
+  }
+  h+='</div>';
+  h+='<div class="card"><b>2. Importer la réponse de l\'IA</b>'+
+  '<div class="muted">Colle la réponse complète. Elle doit contenir le bloc NEXAMIND, ou au moins un bloc de code.</div>'+
+  '<label>IA qui a répondu</label><select id="im_ia">'+opts(IAS,trIa)+'</select>'+
+  '<label>Réponse de l\'IA</label><textarea id="im_txt" style="min-height:160px"></textarea>'+
+  '<button onclick="importReturn()">Importer le retour</button></div>';
+  return h;
+}
+function buildContext(p,ia,full,noRules){
+  var q=p.passport,F=String.fromCharCode(96,96,96),L=[];
+  var fl=ensureFiles(p);
+  L.push('# Projet : '+p.name);
+  L.push('Type : '+p.type+' | Version du passeport : '+p.version+' | Préparé pour : '+ia+' | Date : '+fmt(now()));
+  L.push('');
+  L.push('## Objectif');L.push(q.objective||'(non renseigné)');L.push('');
+  L.push('## Instructions permanentes');L.push(q.instructions||'(aucune)');L.push('');
+  if(q.situation){L.push('## Où on en est (dernière demande, erreur en cours)');L.push(q.situation);L.push('');}
+  if(full){
+    L.push('## Cahier des charges');L.push(q.specs||'(non renseigné)');L.push('');
+    L.push('## Technologies');L.push(q.tech||'(non renseigné)');L.push('');
+  }
+  var dec=full?p.decisions:p.decisions.slice(0,10);
+  L.push('## Décisions prises'+(full?'':' (10 dernières)'));
+  if(!dec.length)L.push('(aucune)');
+  dec.forEach(function(d){L.push('- '+d.text);});
+  L.push('');
+  var tl=full?p.tasks:p.tasks.filter(function(t){return t.s!==2;});
+  L.push('## Tâches'+(full?'':' (non terminées)'));
+  if(!tl.length)L.push('(aucune)');
+  tl.forEach(function(t){L.push('- ['+STATUS[t.s]+'] '+t.text);});
+  L.push('');
+  L.push('## Fichiers du projet');
+  if(!fl.length)L.push('(aucun)');
+  fl.forEach(function(f){
+    var last=f.versions[f.versions.length-1];
+    if(full){
+      L.push('### '+f.name+' (version '+last.n+')');
+      L.push(F);L.push(last.content);L.push(F);
+    }else{
+      L.push('- '+f.name+' : version '+last.n+' (par '+last.by+')');
+    }
+  });
+  L.push('');
+  L.push('## Prochaine action recommandée');L.push(q.nextAction||'(non renseignée)');
+  if(noRules)return L.join('\n');
+  L.push('');
+  L.push('## Consignes pour toi, '+ia);
+  L.push('- Reprends le travail à partir de ce passeport. Ne redemande pas ce qui est déjà décidé.');
+  L.push('- N\'invente rien. Écris dans TACHES_TERMINEES seulement ce que tu as vraiment fait.');
+  L.push('- Pour chaque fichier modifié, donne le contenu COMPLET et indique la BASE : le numéro de version sur laquelle tu t\'es appuyé.');
+  L.push('- Termine ta réponse par ce bloc exact, pour que NexaMind mette le projet à jour :');
+  L.push('=== NEXAMIND ===');
+  L.push('DECISIONS:');
+  L.push('- ...');
+  L.push('TACHES_TERMINEES:');
+  L.push('- texte exact de la tâche');
+  L.push('TACHES_AJOUTEES:');
+  L.push('- ...');
+  L.push('PROCHAINE_ACTION: ...');
+  L.push('=== FICHIER: nom | BASE: numéro ===');
+  L.push('(contenu complet du fichier)');
+  L.push('=== FIN FICHIER ===');
+  L.push('=== FIN ===');
+  return L.join('\n');
+}
+function prepareContext(){
+  var p=P();
+  trIa=$id('tr_ia').value;trSize=$id('tr_size').value;
+  lastCtx=buildContext(p,trIa,trSize==='complet');
+  render();
+}
+function copyCtx(){
+  if(!lastCtx){alert('Prépare d\'abord le contexte.');return;}
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(lastCtx).then(
+      function(){alert('Contexte copié.');},
+      function(){alert('Copie impossible : sélectionne le texte à la main.');}
+    );
+  }else{alert('Copie impossible : sélectionne le texte à la main.');}
+}
+function downloadCtx(){
+  if(!lastCtx){alert('Prépare d\'abord le contexte.');return;}
+  download('NEXAMIND-CONTEXTE-'+slug(P().name)+'.md',lastCtx,'text/markdown');
+}
+
+/* ---------- Import du retour d'une IA ---------- */
+function parseReturn(txt){
+  var out={files:[],decisions:[],done:[],added:[],next:''};
+  var rest=txt.replace(/=== FICHIER:\s*(.+?)\s*\|\s*BASE:\s*(\d+)\s*===\r?\n([\s\S]*?)\r?\n=== FIN FICHIER ===/g,
+    function(m,n,b,c){out.files.push({name:n.trim(),base:parseInt(b,10),content:c});return '';});
+  var mk='=== NEXAMIND ===';
+  var s=rest.indexOf(mk);
+  if(s<0){return out.files.length?out:null;}
+  var e=rest.indexOf('=== FIN ===',s);
+  var body=rest.slice(s+mk.length,e<0?undefined:e);
+  var sec=null;
+  body.split(/\r?\n/).forEach(function(line){
+    var t=line.trim();
+    if(!t)return;
+    var m=t.match(/^(DECISIONS|TACHES_TERMINEES|TACHES_AJOUTEES|PROCHAINE_ACTION)\s*:\s*(.*)$/i);
+    if(m){
+      sec=m[1].toUpperCase();
+      if(sec==='PROCHAINE_ACTION')out.next=m[2].trim();
+      return;
+    }
+    if(t.charAt(0)==='-'){
+      var item=t.slice(1).trim();
+      if(!item||item==='...')return;
+      if(sec==='DECISIONS')out.decisions.push(item);
+      else if(sec==='TACHES_TERMINEES')out.done.push(item);
+      else if(sec==='TACHES_AJOUTEES')out.added.push(item);
+    }else if(sec==='PROCHAINE_ACTION'){
+      out.next=(out.next+' '+t).trim();
+    }
+  });
+  return out;
+}
+function smartParse(p,txt){
+  var F=String.fromCharCode(96,96,96);
+  var re=new RegExp(F+'(?:html)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n'+F,'g');
+  var best=null,x;
+  while((x=re.exec(txt))!==null){
+    if(!best||x[1].length>best.length)best=x[1];
+  }
+  if(!best||best.length<200)return null;
+  var fl=ensureFiles(p);
+  var name=fl.length===1?fl[0].name:'index.html';
+  var ex=fl.find(function(f){return f.name===name;});
+  var base=ex?ex.versions[ex.versions.length-1].n:1;
+  if(!confirm('Pas de bloc NEXAMIND, mais un code a été trouvé ('+best.length+' caractères).\nL\'enregistrer comme '+name+' (nouvelle version) ?'))return null;
+  return {files:[{name:name,base:base,content:best}],decisions:[],done:[],added:[],next:''};
+}
+function importReturn(iaArg,txtArg){
+  var p=P();
+  var ia=iaArg||$id('im_ia').value;
+  var txt=(txtArg!==undefined)?txtArg:$id('im_txt').value;
+  if(!txt.trim()){alert('Colle d\'abord la réponse de l\'IA.');return;}
+  var r=parseReturn(txt);
+  if(!r)r=smartParse(p,txt);
+  if(!r){alert('Je ne trouve ni le bloc NEXAMIND, ni un code à enregistrer dans cette réponse.');return;}
+  var extra=0;r.files.forEach(function(f){extra+=f.content.length;});
+  if(tooBig(p,extra))return;
+  backup(p);
+  var rep=[];
+  r.files.forEach(function(f){
+    var ex=ensureFiles(p).find(function(x){return x.name===f.name;});
+    var h=hash(f.content);
+    if(!ex){
+      p.files.push({id:uid(),name:f.name,versions:[{n:1,date:now(),by:ia,hash:h,content:f.content}]});
+      rep.push('Nouveau fichier : '+f.name);
+      return;
+    }
+    var last=ex.versions[ex.versions.length-1];
+    if(last.hash===h){rep.push(f.name+' : identique, ignoré');return;}
+    if(f.base!==last.n){
+      if(!confirm('CONFLIT sur '+f.name+'.\nL\'IA est partie de la version '+f.base+', mais la dernière est la version '+last.n+'.\nOK = enregistrer le fichier de l\'IA comme nouvelle version (l\'ancienne reste récupérable).\nAnnuler = ignorer ce fichier.')){
+        rep.push(f.name+' : ignoré (conflit)');
+        return;
+      }
+    }
+    ex.versions.push({n:last.n+1,date:now(),by:ia,hash:h,content:f.content});
+    rep.push(f.name+' : version '+(last.n+1));
+  });
+  r.decisions.forEach(function(d){
+    p.decisions.unshift({id:uid(),text:d+' (déclaré par '+ia+')',date:now()});
+  });
+  if(r.decisions.length)rep.push(r.decisions.length+' décision(s) ajoutée(s)');
+  r.done.forEach(function(d){
+    var t=p.tasks.find(function(x){return x.text.toLowerCase()===d.toLowerCase();});
+    if(t){t.s=2;rep.push('Tâche terminée : '+t.text);}
+    else rep.push('Tâche introuvable (ignorée) : '+d);
+  });
+  r.added.forEach(function(a){p.tasks.push({id:uid(),text:a,s:0});});
+  if(r.added.length)rep.push(r.added.length+' tâche(s) ajoutée(s)');
+  if(r.next){p.passport.nextAction=r.next;rep.push('Prochaine action mise à jour');}
+  if(!rep.length)rep.push('Rien à importer');
+  touch(p,'Retour importé de '+ia+' : '+rep.join(' ; ')+' (déclaré par l\'IA, non vérifié)');
+  alert('Import terminé. Ce sont des informations déclarées par l\'IA, à vérifier.\n\n'+rep.join('\n'));
+  render();
+}
+
+/* ---------- Export / Import passeport ---------- */
+function download(name,text,type){
+  var b=new Blob([text],{type:type});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(b);
+  a.download=name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+function slug(s){return s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'projet';}
+function exportJSON(){
+  var p=P();
+  var o={format:'nexamind-passport',v:1,exportedAt:now(),checksum:hash(JSON.stringify(p)),project:p};
+  download('passeport-'+slug(p.name)+'.json',JSON.stringify(o,null,2),'application/json');
+}
+function exportMD(){
+  var p=P(),q=p.passport;
+  var m='# '+p.name+'\n\nType : '+p.type+'\nVersion : '+p.version+'\n\n'+
+  '## Objectif\n'+q.objective+'\n\n## Instructions permanentes\n'+q.instructions+'\n\n'+
+  '## Cahier des charges\n'+q.specs+'\n\n## Technologies\n'+q.tech+'\n\n'+
+  '## Décisions\n'+p.decisions.map(function(d){return '- '+d.text;}).join('\n')+'\n\n'+
+  '## Tâches\n'+p.tasks.map(function(t){return '- ['+STATUS[t.s]+'] '+t.text;}).join('\n')+'\n\n'+
+  '## Fichiers\n'+ensureFiles(p).map(function(f){return '- '+f.name+' (version '+f.versions[f.versions.length-1].n+')';}).join('\n')+'\n\n'+
+  '## Prochaine action\n'+q.nextAction+'\n';
+  download('resume-'+slug(p.name)+'.md',m,'text/markdown');
+}
+function importFile(input){
+  var f=input.files[0];
+  if(!f)return;
+  var r=new FileReader();
+  r.onload=function(){
+    try{
+      var o=JSON.parse(r.result);
+      if(o.format!=='nexamind-passport'||!o.project)throw new Error('Ce fichier n\'est pas un passeport NexaMind.');
+      var p=o.project;
+      if(!p.id||!p.name||!p.passport||!Array.isArray(p.decisions)||!Array.isArray(p.tasks)||!Array.isArray(p.log))throw new Error('Passeport incomplet.');
+      if(hash(JSON.stringify(p))!==o.checksum)throw new Error('Intégrité non valide : le fichier a été modifié ou est abîmé.');
+      var i=S.projects.findIndex(function(x){return x.id===p.id;});
+      if(i>=0){
+        var old=S.projects[i];
+        var msg='Ce projet existe déjà (version locale '+old.version+', importée '+p.version+').';
+        if(new Date(old.updatedAt)>new Date(p.updatedAt))msg+='\nATTENTION : ta version locale est plus récente.';
+        msg+='\nRemplacer ? Une sauvegarde de la version locale sera gardée.';
+        if(!confirm(msg))return;
+        backup(old);
+        S.projects[i]=p;
+      }else{
+        S.projects.unshift(p);
+      }
+      p.log.unshift({date:now(),text:'Passeport importé'});
+      if(save()){cloudPush(p);alert('Import réussi.');render();}
+    }catch(e){alert('Import impossible : '+e.message);}
+  };
+  r.readAsText(f);
+}
+function deleteProject(){
+  var p=P();
+  if(!confirm('Supprimer « '+p.name+' » ?'))return;
+  backup(p);
+  S.projects=S.projects.filter(function(x){return x.id!==p.id;});
+  save();
+  if(window.cloud&&cloud.user()){
+    cloud.remove(p.id).catch(function(e){setStatus('Suppression en ligne impossible : '+(e.code||e.message),true);});
+  }
+  cur=null;
+  render();
+}
+render();
+</script>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,doc,setDoc,deleteDoc,collection,getDocs} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBYCh24svQ3RHn2IllirQlpJmO0_P6ULc8",
+  authDomain: "nexamind-ai-1128b.firebaseapp.com",
+  projectId: "nexamind-ai-1128b",
+  storageBucket: "nexamind-ai-1128b.firebasestorage.app",
+  messagingSenderId: "800443052542",
+  appId: "1:800443052542:web:662eaebd12b0ff275fd0af"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+window.cloud = {
+  user: function(){ return auth.currentUser; },
+  login: function(e,p){ return signInWithEmailAndPassword(auth,e,p); },
+  signup: function(e,p){ return createUserWithEmailAndPassword(auth,e,p); },
+  logout: function(){ return signOut(auth); },
+  push: function(p){
+    return setDoc(doc(db,'users',auth.currentUser.uid,'projects',p.id),
+      {name:p.name,version:p.version,updatedAt:p.updatedAt,data:JSON.stringify(p)});
+  },
+  remove: function(id){
+    return deleteDoc(doc(db,'users',auth.currentUser.uid,'projects',id));
+  },
+  list: async function(){
+    const s = await getDocs(collection(db,'users',auth.currentUser.uid,'projects'));
+    return s.docs.map(function(d){ return d.data(); });
+  }
+};
+
+onAuthStateChanged(auth, function(){
+  if(window.onAuth) window.onAuth();
+});
+</script>
+</body>
+</html>
